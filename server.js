@@ -1,7 +1,7 @@
 // Close Enough – server for running the game outside claude.ai (e.g. on Render).
 // It provides what the claude.ai runtime used to: a shared realtime database, live rooms,
 // image storage and the art critic (via the Anthropic API). The game page talks to it
-// through a small adapter (public/claude-shim.js), so the game code itself is unchanged.
+// through a small adapter (claude-shim.js), so the game code itself is unchanged.
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
@@ -20,6 +20,18 @@ fs.mkdirSync(BLOB_DIR, { recursive: true });
 // ---------------- database: documents addressed by path "col/doc/col/doc" ----------------
 let docs = new Map();
 try { docs = new Map(Object.entries(JSON.parse(fs.readFileSync(DB_FILE, "utf8")))); } catch {}
+// Starting content (seed.json): restored on every start, without overwriting anything newer.
+// Render's free plan wipes files on restart, so this keeps the image library and Hall of Fame.
+try {
+  const seed = JSON.parse(fs.readFileSync(path.join(__dirname, "seed.json"), "utf8"));
+  let nd = 0, nb = 0;
+  for (const [p, d] of Object.entries(seed.docs || {})) if (!docs.has(p)){ docs.set(p, d); nd++; }
+  for (const [id, b] of Object.entries(seed.blobs || {})){
+    const f = path.join(BLOB_DIR, id.replace(/[^a-f0-9]/g, ""));
+    if (!fs.existsSync(f)){ fs.writeFileSync(f, Buffer.from(b.b64, "base64")); fs.writeFileSync(f + ".json", JSON.stringify({ type: b.type })); nb++; }
+  }
+  console.log(`Seed loaded: ${nd} records, ${nb} images`);
+} catch (e){ if (e.code !== "ENOENT") console.log("Seed not loaded:", e.message); }
 let saveT = null;
 function persist(){
   clearTimeout(saveT);
@@ -70,7 +82,11 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 8e6 });
 app.use(express.json({ limit: "20mb" }));
-app.use(express.static(path.join(__dirname, "public")));
+// The game page can live in a "public" folder or right next to server.js – both work.
+const PUBLIC_DIR = fs.existsSync(path.join(__dirname, "public", "index.html")) ? path.join(__dirname, "public") : __dirname;
+app.get("/", (req, res) => res.sendFile(path.join(PUBLIC_DIR, "index.html")));
+app.get("/index.html", (req, res) => res.sendFile(path.join(PUBLIC_DIR, "index.html")));
+app.get("/claude-shim.js", (req, res) => res.sendFile(path.join(PUBLIC_DIR, "claude-shim.js")));
 
 // Images (the image library and suggestions)
 app.post("/api/assets", express.raw({ type: "*/*", limit: "20mb" }), (req, res) => {
